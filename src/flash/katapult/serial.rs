@@ -290,6 +290,27 @@ impl SystemSerialIo {
         .map_err(|last_identity| timeout_outcome(&initial_identity, &last_identity, usb_path, None))
     }
 
+    /// Sends the 1200-baud bootloader request, logging when it goes out and how long it took,
+    /// and returns the error it reported, if any.
+    fn request_usb_bootloader_logged(path: &Path, identity: &UsbIdentity) -> Option<String> {
+        tracing::debug!(
+            device = %path.display(),
+            usb_id = %identity.usb_id,
+            "sending the 1200-baud bootloader request"
+        );
+        let started = Instant::now();
+        let reset_error = Self::request_usb_bootloader(path)
+            .err()
+            .map(|error| error.to_string());
+        tracing::debug!(
+            device = %path.display(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            reset_error = reset_error.as_deref().unwrap_or("none"),
+            "bootloader request finished and serial port closed, waiting for re-enumeration"
+        );
+        reset_error
+    }
+
     fn request_usb_bootloader_and_wait<T>(
         path: &Path,
         timeout: Duration,
@@ -301,11 +322,10 @@ impl SystemSerialIo {
             device: path.to_path_buf(),
         })?;
         let initial_identity = usb_identity(&usb_path);
-        let reset_error = Self::request_usb_bootloader(path)
-            .err()
-            .map(|error| error.to_string());
+        let reset_error = Self::request_usb_bootloader_logged(path, &initial_identity);
 
-        wait_for_settled_identity(
+        let wait_started = Instant::now();
+        let outcome = wait_for_settled_identity(
             &initial_identity,
             timeout,
             poll_interval,
@@ -320,7 +340,13 @@ impl SystemSerialIo {
         )
         .map_err(|last_identity| {
             timeout_outcome(&initial_identity, &last_identity, path, reset_error)
-        })
+        });
+        tracing::debug!(
+            elapsed_ms = wait_started.elapsed().as_millis() as u64,
+            found = outcome.is_ok(),
+            "finished waiting for the bootloader to re-enumerate"
+        );
+        outcome
     }
 }
 
