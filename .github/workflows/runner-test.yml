@@ -1,0 +1,9 @@
+name: runner-test
+on:
+  push:
+    branches: [runner-test]
+jobs:
+  hello:
+    runs-on: [self-hosted, linux, light]
+    steps:
+      - run: hostname && uname -a && nproc && free -h
