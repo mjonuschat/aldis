@@ -3,7 +3,58 @@ on:
   push:
     branches: [runner-test]
 jobs:
-  hello:
+  dist:
+    name: Dist (${{ matrix.build }})
     runs-on: [self-hosted, linux, light]
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [x86_64-linux, aarch64-linux, armv7l-linux]
+        include:
+          - build: x86_64-linux
+            target: x86_64-unknown-linux-musl
+          - build: aarch64-linux
+            target: aarch64-unknown-linux-musl
+          - build: armv7l-linux
+            target: armv7-unknown-linux-musleabihf
     steps:
-      - run: hostname && uname -a && nproc && free -h
+      - run: nproc && free -h && df -h /
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Install cross-compilation tool
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cross
+      - name: Install ARM binary tools
+        if: matrix.build != 'x86_64-linux'
+        run: sudo apt-get update && sudo apt-get install -y binutils-aarch64-linux-gnu binutils-arm-linux-gnueabihf
+      - name: Build binary
+        run: cross build --target ${{ matrix.target }} --release --locked
+      - name: Verify static binary
+        run: |
+          BINARY="target/${{ matrix.target }}/release/aldis"
+          if readelf --dynamic "$BINARY" | grep --quiet '(NEEDED)'; then
+            echo "$BINARY has dynamic library dependencies."
+            exit 1
+          fi
+      - name: Strip binary
+        run: |
+          case "${{ matrix.build }}" in
+            aarch64-linux) STRIP_CMD="aarch64-linux-gnu-strip" ;;
+            armv7l-linux) STRIP_CMD="arm-linux-gnueabihf-strip" ;;
+            *) STRIP_CMD="strip" ;;
+          esac
+          "$STRIP_CMD" --strip-unneeded "target/${{ matrix.target }}/release/aldis"
+      - name: Upload binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: aldis-${{ github.sha }}-${{ matrix.build }}
+          path: target/${{ matrix.target }}/release/aldis
+          retention-days: 14
+      - run: df -h / && docker image ls
+        if: always()
